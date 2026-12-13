@@ -1,63 +1,50 @@
-# project.py: 6 · Matrix light meter.     Board: UNO R4 WiFi only.
-# Change 1: smooth bar (mean of the last 10 readings)
-# Change 2: falling peak (bar shows a peak that drops 2 points per turn)
 import time
-from collections import deque
 from bench import Board, Link
 
 board = Board()
-link = Link(title="Matrix light meter", chart="light", line="alarm_below",
-            controls={"alarm_below": 20, "smooth": 1, "falling": 1},
-            buttons=["reset_peak"], board=board)
+link = Link(title="Matrix light meter",
+            chart="light",
+            line="alarm_below",
+            controls={"alarm_below": 20},
+            buttons=["reset_peak", "lock_scale"],          # C2: lock button
+            board=board)
 
-history = deque(maxlen=10)       # last 10 raw readings
-raw_jumps = deque(maxlen=20)     # recent changes, without smoothing
-smooth_jumps = deque(maxlen=20)  # recent changes, with smoothing
-last_light = None
-last_mean = None
-peak = 0.0                       # highest light since reset (holds)
-falling_peak = 0.0               # peak shown on the bar (falls)
+RANGES = [25, 50, 100]   # full-scale choices, like a multimeter
+r = 2                    # start on 0-100
+locked = False           # C2
+peak = 0.0
 blink = False
 
 try:
     while True:
         light = board.light()
-        history.append(light)
-        mean = sum(history) / len(history)
-
-        # measure how much each version jumps
-        if last_light is not None:
-            raw_jumps.append(abs(light - last_light))
-            smooth_jumps.append(abs(mean - last_mean))
-        last_light = light
-        last_mean = mean
-
         if link.clicked("reset_peak"):
             peak = 0.0
-            falling_peak = 0.0
-
+        if link.clicked("lock_scale"):                     # C2
+            locked = not locked                            # C2
         peak = max(peak, light)
-        value = mean if link.get("smooth") >= 1 else light
-        falling_peak = max(value, falling_peak - 2)
-        bar = falling_peak if link.get("falling") >= 1 else value
-
         dark = light < link.get("alarm_below")
+
+        # C1: auto-range, one step per turn
+        if not locked:                                     # C2
+            if r < 2 and light > RANGES[r]:
+                r += 1                                     # too bright: bigger range
+            elif r > 0 and light < 0.8 * RANGES[r - 1]:
+                r -= 1                                     # fits comfortably: smaller range
+        full = RANGES[r]
+        shown = min(100.0, light / full * 100)             # % of the current scale
+
         blink = not blink
         if dark and blink:
             board.matrix(-1)
         else:
-            board.matrix(bar)
-
+            board.matrix(shown)
         link.send("light", light)
-        link.send("smooth_light", mean)
-        link.send("bar", bar)
-        link.send("columns", round(round(bar) * 12 / 100))
+        link.send("columns", round(round(shown) * 12 / 100))
         link.send("peak", peak)
         link.send("alarm", "DARK" if dark else "no")
-        if raw_jumps:
-            link.send("jump_raw", sum(raw_jumps) / len(raw_jumps))
-            link.send("jump_smooth", sum(smooth_jumps) / len(smooth_jumps))
+        link.send("scale", f"0-{full}")
+        link.send("mode", "LOCKED" if locked else "AUTO")  # C2
         time.sleep(0.5)
 except KeyboardInterrupt:
     print("stopped")
-EOF
